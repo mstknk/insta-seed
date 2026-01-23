@@ -129,15 +129,8 @@ public class InstagramScraperService {
             job.setStatus(ScrapingJob.JobStatus.FAILED);
             job.setErrorMessage(e.getMessage());
             job.setCompletedAt(LocalDateTime.now());
-        } finally {
-            if (driver != null) {
-                try {
-                    driver.quit();
-                } catch (Exception e) {
-                    log.warn("Error closing driver: {}", e.getMessage());
-                }
-            }
         }
+        // Note: Not closing the browser as we're connected to an existing Chrome instance
 
         return CompletableFuture.completedFuture(job);
     }

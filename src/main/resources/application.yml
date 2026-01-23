@@ -6,11 +6,9 @@ spring:
 server:
   port: 8080
 
-# Selenium Configuration
+# Selenium Configuration - Connect to existing Chrome with remote debugging
 selenium:
-  browser: chrome
-  headless: true
-  window-size: 1920,1080
+  debugger-address: localhost:9222    # Connect to existing Chrome instance
 
 # Instagram Configuration
 instagram:
