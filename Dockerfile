@@ -27,12 +27,11 @@ WORKDIR /app
 # Copy the built jar
 COPY --from=build /app/target/*.jar app.jar
 
-# Create data and logs directories
-RUN mkdir -p /app/data /app/logs
+# Create logs directory
+RUN mkdir -p /app/logs
 
 # Set environment variables
 ENV JAVA_OPTS="-Xmx512m -Xms256m"
-ENV SPRING_PROFILES_ACTIVE=prod
 
 # Expose port
 EXPOSE 8080

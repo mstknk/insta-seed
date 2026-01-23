@@ -1,9 +1,7 @@
 package com.marketing.instaseed.service;
 
-import com.marketing.instaseed.entity.InstagramProfile;
-import com.marketing.instaseed.entity.ScrapingJob;
-import com.marketing.instaseed.repository.InstagramProfileRepository;
-import com.marketing.instaseed.repository.ScrapingJobRepository;
+import com.marketing.instaseed.model.InstagramProfile;
+import com.marketing.instaseed.model.ScrapingJob;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.openqa.selenium.*;
@@ -18,6 +16,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -27,8 +26,9 @@ import java.util.regex.Pattern;
 public class InstagramScraperService {
 
     private final ObjectProvider<WebDriver> webDriverProvider;
-    private final InstagramProfileRepository profileRepository;
-    private final ScrapingJobRepository jobRepository;
+
+    // In-memory storage for jobs (for tracking purposes)
+    private final Map<String, ScrapingJob> activeJobs = new ConcurrentHashMap<>();
 
     @Value("${instagram.base-url:https://www.instagram.com}")
     private String instagramBaseUrl;
@@ -45,39 +45,50 @@ public class InstagramScraperService {
     private static final String HASHTAG_URL = "/explore/tags/%s/";
     private static final String PROFILE_URL = "/%s/";
 
+    public Map<String, ScrapingJob> getActiveJobs() {
+        return activeJobs;
+    }
+
+    public Optional<ScrapingJob> getJob(String jobId) {
+        return Optional.ofNullable(activeJobs.get(jobId));
+    }
+
     @Async("scraperExecutor")
     public CompletableFuture<ScrapingJob> scrapeByTag(String tag, int maxProfiles, boolean onlyBusiness) {
-        ScrapingJob job = ScrapingJob.builder()
-                .tag(tag)
-                .status(ScrapingJob.JobStatus.RUNNING)
-                .profilesFound(0)
-                .profilesScraped(0)
-                .build();
-        job = jobRepository.save(job);
+        ScrapingJob job = ScrapingJob.create(tag);
+        activeJobs.put(job.getId(), job);
+
+        log.info("========================================");
+        log.info("SCRAPING JOB STARTED");
+        log.info("Job ID: {}", job.getId());
+        log.info("Tag: #{}", tag);
+        log.info("Max Profiles: {}", maxProfiles);
+        log.info("Only Business: {}", onlyBusiness);
+        log.info("========================================");
 
         WebDriver driver = null;
         try {
             driver = webDriverProvider.getObject();
-            log.info("Starting scraping for tag: #{}", tag);
 
             // Navigate to hashtag page
             String hashtagUrl = instagramBaseUrl + String.format(HASHTAG_URL, tag);
+            log.info("Navigating to: {}", hashtagUrl);
             driver.get(hashtagUrl);
             sleep(3000);
 
             // Collect profile usernames from posts
             Set<String> usernames = collectUsernamesFromHashtagPage(driver, maxProfiles);
             job.setProfilesFound(usernames.size());
-            jobRepository.save(job);
 
-            log.info("Found {} profiles for tag #{}", usernames.size(), tag);
+            log.info("Found {} unique profiles for tag #{}", usernames.size(), tag);
 
             // Scrape each profile
             int scraped = 0;
+            Set<String> processedUsernames = new HashSet<>();
+
             for (String username : usernames) {
                 try {
-                    if (profileRepository.existsByUsername(username)) {
-                        log.debug("Profile {} already exists, skipping", username);
+                    if (processedUsernames.contains(username)) {
                         continue;
                     }
 
@@ -87,11 +98,13 @@ public class InstagramScraperService {
                             log.debug("Skipping non-business account: {}", username);
                             continue;
                         }
-                        profileRepository.save(profile);
+
+                        // LOG THE PROFILE DATA
+                        logProfile(profile, scraped + 1);
+
+                        processedUsernames.add(username);
                         scraped++;
                         job.setProfilesScraped(scraped);
-                        jobRepository.save(job);
-                        log.info("Scraped profile {}/{}: @{}", scraped, usernames.size(), username);
                     }
 
                     sleep(delayBetweenProfiles);
@@ -102,16 +115,20 @@ public class InstagramScraperService {
 
             job.setStatus(ScrapingJob.JobStatus.COMPLETED);
             job.setCompletedAt(LocalDateTime.now());
-            jobRepository.save(job);
 
-            log.info("Completed scraping for tag #{}: {} profiles scraped", tag, scraped);
+            log.info("========================================");
+            log.info("SCRAPING JOB COMPLETED");
+            log.info("Job ID: {}", job.getId());
+            log.info("Tag: #{}", tag);
+            log.info("Profiles Found: {}", job.getProfilesFound());
+            log.info("Profiles Scraped: {}", scraped);
+            log.info("========================================");
 
         } catch (Exception e) {
             log.error("Error during scraping job for tag {}: {}", tag, e.getMessage(), e);
             job.setStatus(ScrapingJob.JobStatus.FAILED);
             job.setErrorMessage(e.getMessage());
             job.setCompletedAt(LocalDateTime.now());
-            jobRepository.save(job);
         } finally {
             if (driver != null) {
                 try {
@@ -123,6 +140,27 @@ public class InstagramScraperService {
         }
 
         return CompletableFuture.completedFuture(job);
+    }
+
+    private void logProfile(InstagramProfile profile, int index) {
+        log.info("----------------------------------------");
+        log.info("PROFILE #{}", index);
+        log.info("Username: @{}", profile.getUsername());
+        log.info("Full Name: {}", profile.getFullName());
+        log.info("Bio: {}", profile.getBio());
+        log.info("Followers: {}", profile.getFollowersCount());
+        log.info("Following: {}", profile.getFollowingCount());
+        log.info("Posts: {}", profile.getPostsCount());
+        log.info("Account Type: {}", profile.getAccountType());
+        log.info("Is Business: {}", profile.getIsBusinessAccount());
+        log.info("Is Verified: {}", profile.getIsVerified());
+        log.info("Business Category: {}", profile.getBusinessCategory());
+        log.info("Contact Email: {}", profile.getContactEmail());
+        log.info("Contact Phone: {}", profile.getContactPhone());
+        log.info("External URL: {}", profile.getExternalUrl());
+        log.info("Source Tag: #{}", profile.getSourceTag());
+        log.info("Profile URL: https://instagram.com/{}", profile.getUsername());
+        log.info("----------------------------------------");
     }
 
     private Set<String> collectUsernamesFromHashtagPage(WebDriver driver, int maxProfiles) {
@@ -211,11 +249,10 @@ public class InstagramScraperService {
             driver.get(profileUrl);
             sleep(2000);
 
-            WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(10));
-
             InstagramProfile.InstagramProfileBuilder builder = InstagramProfile.builder()
                     .username(username)
-                    .sourceTag(sourceTag);
+                    .sourceTag(sourceTag)
+                    .scrapedAt(LocalDateTime.now());
 
             // Try to extract profile info from meta tags and page content
             try {

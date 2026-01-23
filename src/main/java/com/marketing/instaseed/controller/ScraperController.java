@@ -1,9 +1,7 @@
 package com.marketing.instaseed.controller;
 
-import com.marketing.instaseed.dto.JobResponse;
 import com.marketing.instaseed.dto.ScrapeRequest;
-import com.marketing.instaseed.entity.ScrapingJob;
-import com.marketing.instaseed.repository.ScrapingJobRepository;
+import com.marketing.instaseed.model.ScrapingJob;
 import com.marketing.instaseed.service.InstagramScraperService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -23,35 +21,31 @@ import java.util.stream.Collectors;
 public class ScraperController {
 
     private final InstagramScraperService scraperService;
-    private final ScrapingJobRepository jobRepository;
 
     /**
      * Start scraping Instagram profiles by tags
      *
      * @param request contains tags to scrape and configuration options
-     * @return list of created job IDs
+     * @return acknowledgement message
      */
     @PostMapping("/start")
     public ResponseEntity<Map<String, Object>> startScraping(@Valid @RequestBody ScrapeRequest request) {
         log.info("Starting scraping for tags: {}", request.getTags());
 
-        List<Long> jobIds = request.getTags().stream()
-                .map(tag -> {
-                    scraperService.scrapeByTag(
-                            tag.replace("#", "").trim(),
-                            request.getMaxProfilesPerTag(),
-                            request.getOnlyBusinessAccounts()
-                    );
-                    // Return placeholder for async job
-                    return -1L;
-                })
-                .collect(Collectors.toList());
+        for (String tag : request.getTags()) {
+            scraperService.scrapeByTag(
+                    tag.replace("#", "").trim(),
+                    request.getMaxProfilesPerTag(),
+                    request.getOnlyBusinessAccounts()
+            );
+        }
 
         Map<String, Object> response = new HashMap<>();
         response.put("message", "Scraping jobs started for " + request.getTags().size() + " tags");
         response.put("tags", request.getTags());
         response.put("maxProfilesPerTag", request.getMaxProfilesPerTag());
         response.put("onlyBusinessAccounts", request.getOnlyBusinessAccounts());
+        response.put("note", "Check application logs for scraped profile data");
 
         return ResponseEntity.accepted().body(response);
     }
@@ -62,7 +56,7 @@ public class ScraperController {
      * @param tag            the hashtag to scrape (without #)
      * @param maxProfiles    maximum number of profiles to scrape
      * @param onlyBusiness   only scrape business accounts
-     * @return job information
+     * @return acknowledgement message
      */
     @PostMapping("/tag/{tag}")
     public ResponseEntity<Map<String, Object>> scrapeTag(
@@ -79,20 +73,21 @@ public class ScraperController {
         response.put("tag", tag);
         response.put("maxProfiles", maxProfiles);
         response.put("onlyBusiness", onlyBusiness);
+        response.put("note", "Check application logs for scraped profile data");
 
         return ResponseEntity.accepted().body(response);
     }
 
     /**
-     * Get all scraping jobs
+     * Get all scraping jobs (in-memory)
      *
      * @return list of all jobs
      */
     @GetMapping("/jobs")
-    public ResponseEntity<List<JobResponse>> getAllJobs() {
-        List<JobResponse> jobs = jobRepository.findAllByOrderByStartedAtDesc()
+    public ResponseEntity<List<ScrapingJob>> getAllJobs() {
+        List<ScrapingJob> jobs = scraperService.getActiveJobs().values()
                 .stream()
-                .map(JobResponse::fromEntity)
+                .sorted((a, b) -> b.getStartedAt().compareTo(a.getStartedAt()))
                 .collect(Collectors.toList());
         return ResponseEntity.ok(jobs);
     }
@@ -104,9 +99,9 @@ public class ScraperController {
      * @return job details
      */
     @GetMapping("/jobs/{id}")
-    public ResponseEntity<JobResponse> getJob(@PathVariable Long id) {
-        return jobRepository.findById(id)
-                .map(job -> ResponseEntity.ok(JobResponse.fromEntity(job)))
+    public ResponseEntity<ScrapingJob> getJob(@PathVariable String id) {
+        return scraperService.getJob(id)
+                .map(ResponseEntity::ok)
                 .orElse(ResponseEntity.notFound().build());
     }
 
@@ -116,31 +111,22 @@ public class ScraperController {
      * @return list of running jobs
      */
     @GetMapping("/jobs/running")
-    public ResponseEntity<List<JobResponse>> getRunningJobs() {
-        List<JobResponse> jobs = jobRepository.findByStatus(ScrapingJob.JobStatus.RUNNING)
+    public ResponseEntity<List<ScrapingJob>> getRunningJobs() {
+        List<ScrapingJob> jobs = scraperService.getActiveJobs().values()
                 .stream()
-                .map(JobResponse::fromEntity)
+                .filter(job -> job.getStatus() == ScrapingJob.JobStatus.RUNNING)
                 .collect(Collectors.toList());
         return ResponseEntity.ok(jobs);
     }
 
     /**
-     * Cancel a running job
-     *
-     * @param id job ID to cancel
-     * @return updated job
+     * Health check endpoint
      */
-    @PostMapping("/jobs/{id}/cancel")
-    public ResponseEntity<JobResponse> cancelJob(@PathVariable Long id) {
-        return jobRepository.findById(id)
-                .map(job -> {
-                    if (job.getStatus() == ScrapingJob.JobStatus.RUNNING ||
-                            job.getStatus() == ScrapingJob.JobStatus.PENDING) {
-                        job.setStatus(ScrapingJob.JobStatus.CANCELLED);
-                        jobRepository.save(job);
-                    }
-                    return ResponseEntity.ok(JobResponse.fromEntity(job));
-                })
-                .orElse(ResponseEntity.notFound().build());
+    @GetMapping("/health")
+    public ResponseEntity<Map<String, Object>> health() {
+        Map<String, Object> health = new HashMap<>();
+        health.put("status", "UP");
+        health.put("activeJobs", scraperService.getActiveJobs().size());
+        return ResponseEntity.ok(health);
     }
 }
